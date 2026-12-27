@@ -139,7 +139,7 @@ Then open:
 - Spark UI → http://localhost:8081
 
 ## Testing and Benchmarking
-[Testing and Benchmarking](tests/README.md)
+Click [testing and benchmarking](tests/README.md)
 ---
 ## Running the Pipeline
 
