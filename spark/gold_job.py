@@ -1,18 +1,33 @@
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
-    avg, count, sum, when, col, to_timestamp, max as spark_max,
+    when, col, to_timestamp, max as spark_max,
     date_trunc, lit
 )
 import time
 import psycopg2
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from db_config import jdbc_options, pg_conn
+from kpis import aggregate_kpis
+
+
+def delete_hour(table, batch_ts):
+    """Remove rows an earlier run wrote to PostgreSQL for the hour of batch_ts."""
+    hour = datetime.strptime(batch_ts, "%Y%m%dT%H%M%S").replace(minute=0, second=0)
+    conn = psycopg2.connect(**pg_conn())
+    cur = conn.cursor()
+    cur.execute(
+        f"DELETE FROM {table} WHERE observation_ts >= %s AND observation_ts < %s",
+        (hour, hour + timedelta(hours=1)),
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+
 
 def write_metrics(dag_id, task_id, batch_id, city, records_read,
                   records_written, records_dropped, spark_time, status, error=None):
-    conn = psycopg2.connect(
-        host="postgres", port=5432, dbname="airflow_db",
-        user="airflow", password="airflow"
-    )
+    conn = psycopg2.connect(**pg_conn())
     cur = conn.cursor()
     cur.execute("""
         INSERT INTO pipeline_metrics (
@@ -42,7 +57,12 @@ gold_path = "/opt/data/gold/traffic_dashboard"
 
 start_time = time.time()
 
-df = spark.read.parquet(silver_path)
+# mergeSchema: partitions written before free_flow_travel_time was added
+# do not have that column and are read as null
+df = spark.read.option("mergeSchema", "true").parquet(silver_path)
+if "free_flow_travel_time" not in df.columns:
+    # No partition has the column yet, so the delay stays null
+    df = df.withColumn("free_flow_travel_time", lit(None).cast("int"))
 records_read = df.count()
 
 # ---------------------------
@@ -58,6 +78,9 @@ df = df.filter(
     ) == date_trunc("hour", latest_ts)
 )
 
+# Silver written before reruns were made safe can hold the same reading twice
+df = df.dropDuplicates(["city", "batch_ts", "road_id"])
+
 # ---------------------------
 # GOLD POINTS (for heatmap)
 # ---------------------------
@@ -72,14 +95,12 @@ gold_points = (
       .withColumn("observation_ts", to_timestamp(col("observation_ts"), "yyyyMMdd'T'HHmmss"))
 )
 
+# Delete first, so a rerun replaces the hour
+delete_hour("traffic_points", latest_batch)
 (
     gold_points.write
         .format("jdbc")
-        .option("url", "jdbc:postgresql://postgres:5432/airflow_db")
-        .option("dbtable", "traffic_points")
-        .option("user", "airflow")
-        .option("password", "airflow")
-        .option("driver", "org.postgresql.Driver")
+        .options(**jdbc_options("traffic_points"))
         .mode("append")
         .save()
 )
@@ -87,45 +108,7 @@ gold_points = (
 # ---------------------------
 # AGGREGATE METRICS (hourly average across all 15-min batches)
 # ---------------------------
-gold = (
-    df.groupBy("city", "road_id", "frc")
-      .agg(
-          to_timestamp(spark_max(
-              to_timestamp(col("batch_ts"), "yyyyMMdd'T'HHmmss")
-          )).alias("observation_ts"),
-          (avg("current_speed")).alias("current_speed"),
-          (avg("free_flow_speed")).alias("free_flow_speed"),
-          (avg("travel_time")).alias("current_travel_time"),
-          (avg("travel_time")).alias("free_flow_travel_time"),
-          (avg("confidence")).alias("confidence"),
-          sum(when(col("road_closure") == True, 1).otherwise(0)).alias("road_closure"),
-          (avg("speed_ratio")).alias("speed_ratio"),
-          sum(when(col("speed_ratio") < 0.80, 1).otherwise(0)).alias("congested_segments"),
-          count("*").alias("road_segments"),
-      )
-)
-
-from pyspark.sql.functions import round as spark_round
-
-gold = (
-    gold
-    .withColumn("current_speed", spark_round(col("current_speed"), 2))
-    .withColumn("free_flow_speed", spark_round(col("free_flow_speed"), 2))
-    .withColumn("current_travel_time", spark_round(col("current_travel_time"), 2))
-    .withColumn("free_flow_travel_time", spark_round(col("free_flow_travel_time"), 2))
-    .withColumn("confidence", spark_round(col("confidence"), 3))
-    .withColumn("speed_ratio", spark_round(col("speed_ratio"), 3))
-    .withColumn("congestion_percent",
-        spark_round((col("congested_segments") / col("road_segments")) * 100, 2))
-    .withColumn("delay_seconds",
-        spark_round((col("current_travel_time") - col("free_flow_travel_time")), 2))
-    .withColumn("road_closure", col("road_closure").cast("boolean"))
-    .withColumn("congestion_level",
-        when(col("speed_ratio") >= 0.9, "free")
-        .when(col("speed_ratio") >= 0.7, "moderate")
-        .when(col("speed_ratio") >= 0.5, "heavy")
-        .otherwise("severe"))
-)
+gold = aggregate_kpis(df)
 
 # ---------------------------
 # WRITE GOLD PARQUET
@@ -144,6 +127,7 @@ spark_time = round(time.time() - start_time, 2)
 # ---------------------------
 # WRITE GOLD TO POSTGRESQL
 # ---------------------------
+delete_hour("traffic_kpis", latest_batch)
 (
     gold.select(
         "city", "road_id", "observation_ts", "frc",
@@ -154,11 +138,7 @@ spark_time = round(time.time() - start_time, 2)
     )
     .write
     .format("jdbc")
-    .option("url", "jdbc:postgresql://postgres:5432/airflow_db")
-    .option("dbtable", "traffic_kpis")
-    .option("user", "airflow")
-    .option("password", "airflow")
-    .option("driver", "org.postgresql.Driver")
+    .options(**jdbc_options("traffic_kpis"))
     .mode("append")
     .save()
 )

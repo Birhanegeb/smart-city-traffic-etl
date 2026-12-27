@@ -155,9 +155,12 @@ smart-city-traffic-etl/
 | [spark/incidents_bronze.py](spark/incidents_bronze.py) | Converts incident JSONL into bronze Parquet | Raw incident JSONL | Bronze incident Parquet |
 | [spark/incidents_silver.py](spark/incidents_silver.py) | Normalizes incident timestamps and fields | Bronze incident Parquet | Silver incident Parquet |
 | [spark/incidents_gold.py](spark/incidents_gold.py) | Loads incident data into PostgreSQL | Silver incident Parquet | `traffic_incidents` table |
+| [spark/kpis.py](spark/kpis.py) | Hourly KPI aggregation used by the gold job | Silver rows | One KPI row per city and road |
+| [spark/db_config.py](spark/db_config.py) | PostgreSQL settings for all Spark jobs | `PG_*` environment variables | psycopg2 and JDBC options |
+| [spark/batches.py](spark/batches.py) | Keeps job reruns from adding duplicates | Batch rows and layer path | Rows not yet stored |
 | [utils/init.sql](utils/init.sql) | Creates the PostgreSQL schema | Empty database | Tables for logs, KPIs, points, incidents, and metrics |
 | [terraform/main.tf](terraform/main.tf) | Provisions the AWS EC2 host | Terraform variables | EC2 instance |
-| [terraform/security.tf](terraform/security.tf) | Opens required network ports | None | Security group rules |
+| [terraform/security.tf](terraform/security.tf) | Opens SSH, Airflow and Superset to your IP only | `allowed_cidr` | Security group rules |
 | [scripts/user_data.sh](scripts/user_data.sh) | Bootstraps the server with Docker and the application | EC2 instance | Deployable runtime environment |
 
 ---
@@ -168,7 +171,7 @@ The repository ingests data from the TomTom Traffic API.
 
 ### What the source provides
 
-- Traffic flow data: current speed, free-flow speed, current travel time, road class, confidence, and road closure information.
+- Traffic flow data: current speed, free-flow speed, current and free-flow travel time, road class, confidence, and road closure information.
 - Incident data: location, category, severity-related metadata, delay, and road names.
 
 ### API authentication
@@ -198,6 +201,7 @@ The environment template [.env.example](.env.example) contains variables for:
 - Airflow admin credentials
 - Superset admin credentials
 - SMTP settings for alerting
+- Alert recipient: `ALERT_EMAIL`
 
 The compose file also expects Airflow security values for `AIRFLOW__CORE__FERNET_KEY` and `AIRFLOW__WEBSERVER__SECRET_KEY` because Airflow uses them for secure configuration and web session handling. These values should be supplied in the host environment or `.env` file before deployment.
 
@@ -296,6 +300,7 @@ The raw ingestion step maps the TomTom flow payload into the following record st
 | `current_speed` | Current observed speed | TomTom flow payload |
 | `free_flow_speed` | Ideal condition speed | TomTom flow payload |
 | `travel_time` | Current travel time | TomTom flow payload |
+| `free_flow_travel_time` | Travel time in free-flow conditions | TomTom flow payload |
 | `confidence` | Confidence score | TomTom flow payload |
 | `road_closure` | Closure flag | TomTom flow payload |
 
@@ -374,7 +379,7 @@ Airflow is the control plane of the system.
 | DAG | File | Purpose | Schedule |
 | --- | --- | --- | --- |
 | `tomtom_api_ingestion` | [dags/tomtom_ingestion_api_dag.py](dags/tomtom_ingestion_api_dag.py) | Fetches flow data for each city and triggers the Spark pipeline | Every 15 minutes |
-| `tomtom_spark_pipeline` | [dags/tomtom_spark_pipeline_dag.py](dags/tomtom_spark_pipeline_dag.py) | Runs bronze and silver Spark jobs and conditionally triggers gold processing | Manual/triggered |
+| `tomtom_spark_pipeline` | [dags/tomtom_spark_pipeline_dag.py](dags/tomtom_spark_pipeline_dag.py) | Runs bronze and silver Spark jobs and triggers gold processing | Manual/triggered |
 | `tomtom_incidents_pipeline` | [dags/tomtom_incidents_pipeline_dag.py](dags/tomtom_incidents_pipeline_dag.py) | Fetches incidents, runs incident Spark jobs, and triggers alerts | Every 15 minutes |
 | `incident_alert_dag` | [dags/incident_alert_dag.py](dags/incident_alert_dag.py) | Reads severe incidents and sends email alerts | Manual/triggered |
 | `tomtom_gold_dag` | [dags/tomtom_gold_dag.py](dags/tomtom_gold_dag.py) | Executes the flow gold Spark job | Manual/triggered |
@@ -382,7 +387,7 @@ Airflow is the control plane of the system.
 ### DAG relationships
 
 - The ingestion DAG triggers the flow Spark pipeline.
-- The Spark pipeline runs bronze and silver processing and then, after every fourth run, triggers the gold DAG.
+- The Spark pipeline runs bronze and silver processing and then triggers the gold DAG, which recalculates the current hour.
 - The incident ingestion DAG runs incident bronze/silver/gold processing and then triggers the incident alert DAG.
 
 ### Airflow behavior
@@ -390,10 +395,9 @@ Airflow is the control plane of the system.
 The DAG definitions use:
 
 - `catchup=False`
-- `max_active_runs=1` on the ingestion DAGs
+- `max_active_runs=1` on the ingestion DAGs and the gold DAG
 - `retries=3` and `retry_delay=2 minutes` from [dags/common/config.py](dags/common/config.py)
 - `TriggerDagRunOperator` for downstream orchestration
-- `BranchPythonOperator` to decide whether to trigger the gold DAG
 
 ### Airflow workflow diagram
 
@@ -402,9 +406,7 @@ flowchart LR
     A[tomtom_api_ingestion] --> B[tomtom_spark_pipeline]
     B --> C[bronze_job]
     C --> D[silver_job]
-    D --> E{After 4 runs?}
-    E -->|Yes| F[tomtom_gold_dag]
-    E -->|No| G[Skip gold]
+    D --> F[tomtom_gold_dag]
 
     H[tomtom_incidents_pipeline] --> I[incidents_bronze]
     I --> J[incidents_silver]
@@ -478,6 +480,8 @@ The environment template [.env.example](.env.example) includes SMTP settings:
 - `AIRFLOW__SMTP__SMTP_USER`
 - `AIRFLOW__SMTP__SMTP_PASSWORD`
 - `AIRFLOW__SMTP__SMTP_MAIL_FROM`
+
+The recipient is set with `ALERT_EMAIL`. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the setup steps.
 
 These values are injected into the Airflow containers in [docker-compose.yml](docker-compose.yml). The alert workflow is therefore configured through environment variables rather than hardcoded credentials.
 
@@ -569,7 +573,7 @@ Running Terraform automatically:
 1. Creates an AWS EC2 instance in the Frankfurt region (`eu-central-1`).
 2. Uses the latest Ubuntu 24.04 AMI.
 3. Creates and attaches the configured SSH key pair.
-4. Configures the required security group.
+4. Configures a security group that admits only your own IP address.
 5. Creates a 20 GB GP3 root volume.
 6. Runs `scripts/user_data.sh` during EC2 initialization.
 7. Installs Docker Engine and Docker Compose.
@@ -653,19 +657,39 @@ eu-central-1
 cd terraform
 ```
 
-#### 3. Initialize Terraform
+#### 3. Allow Your Own IP Address
+
+SSH (22), Airflow (8080) and Superset (8088) accept connections only from `allowed_cidr`, which has no default. Find your public IP:
+
+```bash
+curl -4 https://checkip.amazonaws.com
+```
+
+Copy the example file if you do not have a `terraform.tfvars` yet, then set `allowed_cidr` in it to that address followed by `/32`:
+
+```bash
+cp -n terraform.tfvars.example terraform.tfvars
+```
+
+```hcl
+allowed_cidr = "203.0.113.7/32"
+```
+
+If your IP changes, update the value and run `terraform apply` again.
+
+#### 4. Initialize Terraform
 
 ```bash
 terraform init
 ```
 
-#### 4. Review the Deployment Plan
+#### 5. Review the Deployment Plan
 
 ```bash
 terraform plan
 ```
 
-#### 5. Create the AWS Infrastructure
+#### 6. Create the AWS Infrastructure
 
 ```bash
 terraform apply
@@ -675,7 +699,7 @@ Enter `yes` when prompted.
 
 After successful deployment, Terraform displays the EC2 public IP and DNS name.
 
-#### 6. Connect to the EC2 Instance
+#### 7. Connect to the EC2 Instance
 
 ```bash
 ssh -i ~/.ssh/smart-city-key ubuntu@<EC2_PUBLIC_IP>
@@ -683,7 +707,7 @@ ssh -i ~/.ssh/smart-city-key ubuntu@<EC2_PUBLIC_IP>
 
 During instance initialization, `user_data.sh` automatically installs Docker and Docker Compose, clones the repository, and starts the Docker Compose environment.
 
-#### 7. Configure the `.env` File
+#### 8. Configure the `.env` File
 
 The `.env` file must be copied from the local machine because it contains sensitive credentials and API keys.
 
@@ -711,7 +735,7 @@ Verify the file:
 ls -lh .env
 ```
 
-#### 8. Restart the Docker Environment
+#### 9. Restart the Docker Environment
 
 Since the initial Docker Compose startup occurs before the `.env` file is copied, restart the services after configuring the environment:
 
@@ -726,7 +750,7 @@ Check the services:
 docker compose ps
 ```
 
-#### 9. Access Airflow
+#### 10. Access Airflow
 
 Open the Airflow web interface using the EC2 public IP:
 
@@ -736,7 +760,7 @@ http://<EC2_PUBLIC_IP>:8080
 
 The Airflow interface should display the five configured ETL DAGs.
 
-#### 10. Destroy the Deployment
+#### 11. Destroy the Deployment
 
 When the cloud deployment is no longer required:
 
@@ -802,7 +826,7 @@ docker compose up -d --build
 
 ```bash
 cd terraform
-cp terraform.tfvars.example terraform.tfvars
+cp terraform.tfvars.example terraform.tfvars   # set allowed_cidr to your own IP
 terraform init
 terraform apply
 ```

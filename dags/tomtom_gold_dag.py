@@ -18,6 +18,8 @@ with DAG(
     start_date=datetime(2026, 7, 1),
     schedule=None,
     catchup=False,
+    # One run at a time: each run replaces the current hour in PostgreSQL
+    max_active_runs=1,
     tags=["spark", "tomtom", "gold"],
 ) as dag:
 

@@ -108,6 +108,7 @@ def fetch_api_data(city: str, **context):
                         "current_speed": seg.get("currentSpeed"),
                         "free_flow_speed": seg.get("freeFlowSpeed"),
                         "travel_time": seg.get("currentTravelTime"),
+                        "free_flow_travel_time": seg.get("freeFlowTravelTime"),
                         "confidence": float(seg.get("confidence", 0) or 0),
                         "road_closure": bool(seg.get("roadClosure", False)),
                     }

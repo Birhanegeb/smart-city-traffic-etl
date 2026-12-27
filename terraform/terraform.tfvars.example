@@ -6,3 +6,7 @@ instance_type = "t3.small"
 
 # GitHub repository
 repo_url = "https://github.com/Birhanegeb/smart-city-traffic-etl.git"
+
+# Your public IP as a /32 (find it with: curl -4 https://checkip.amazonaws.com)
+# Only this address can reach SSH, Airflow and Superset
+allowed_cidr = "203.0.113.7/32"

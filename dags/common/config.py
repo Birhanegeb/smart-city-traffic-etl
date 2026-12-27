@@ -58,9 +58,9 @@ CITY_CONFIG = validate_city_config()
 PG_CONN = {
     "host": "postgres",
     "port": 5432,
-    "dbname": os.getenv("PG_DB", "airflow_db"),
-    "user": os.getenv("PG_USER", "airflow"),
-    "password": os.getenv("PG_PASSWORD", "airflow"),
+    "dbname": os.getenv("PG_DB"),
+    "user": os.getenv("PG_USER"),
+    "password": os.getenv("PG_PASSWORD"),
 }
 
 DEFAULT_ARGS = {

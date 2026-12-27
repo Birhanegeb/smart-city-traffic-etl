@@ -38,7 +38,11 @@ The project uses `pytest` and includes tests covering:
 * Configuration validation
 * Integration testing
 * Failure-isolation testing
-* Grid-generation benchmarking
+* Grid generation
+* Batch reruns
+* Gold DAG triggering
+* Gold KPI calculation, including `delay_seconds`
+* Spark database configuration
 * Spark data-volume benchmarking
 * Latest-batch micro-batch behavior
 
@@ -121,38 +125,7 @@ The successful integration test demonstrates that the main medallion processing 
 
 ---
 
-## 5. Grid-Generation Benchmark
-
-Grid generation was benchmarked using three grid dimensions.
-
-The benchmark was executed with:
-
-```bash
-docker compose exec airflow-webserver \
-pytest -q -s /opt/airflow/tests/test_benchmark_smoke.py
-```
-
-### Results
-
-| Grid Dimension | Points | Execution Time (s) | Throughput (points/s) |
-| -------------: | -----: | -----------------: | --------------------: |
-|          5 × 5 |     25 |           0.000025 |            982,781.69 |
-|        10 × 10 |    100 |           0.000067 |          1,494,500.24 |
-|        20 × 20 |    400 |           0.000274 |          1,459,624.95 |
-
-### Interpretation
-
-Grid generation completed successfully for all tested configurations.
-
-The number of generated points increased from 25 to 100 and then to 400 as the grid dimension increased from 5 to 10 and 20.
-
-The measured throughput remained approximately between 0.98 and 1.49 million points per second.
-
-These results demonstrate that the grid-generation component introduces very little computational overhead for the tested configurations and provides a reproducible baseline for multi-city grid construction.
-
----
-
-## 6. Spark Data-Volume Benchmark
+## 5. Spark Data-Volume Benchmark
 
 Spark processing was evaluated using datasets containing 100, 1,000, and 5,000 records.
 
@@ -185,7 +158,7 @@ These experiments should not be interpreted as proof of production-scale scalabi
 
 ---
 
-## 7. Complete Automated Test Suite
+## 6. Complete Automated Test Suite
 
 The complete test suite was executed using:
 
@@ -197,33 +170,14 @@ pytest -q -s /opt/airflow/tests
 ### Result
 
 ```text
-RemovedInAirflow3Warning: Param `schedule_interval` is deprecated and will be removed in a future release. Please use `schedule` instead.
-
-grid_steps=5, points=25, elapsed_seconds=0.000025, points_per_second=982781.69
-grid_steps=10, points=100, elapsed_seconds=0.000067, points_per_second=1494500.24
-grid_steps=20, points=400, elapsed_seconds=0.000274, points_per_second=1459624.95
-
-berlin: 0.000021 seconds, 25 points
-bremen: 0.000013 seconds, 16 points
-frankfurt: 0.000018 seconds, 25 points
-
-Total: 0.000063 seconds, 66 points
-
-[berlin] failed (52.47,13.29): temporary API failure
-[berlin] success=2, failed=1, time=0.001s
-
-records=100, elapsed_seconds=0.129059, records_per_second=774.84
-records=1000, elapsed_seconds=0.121626, records_per_second=8221.91
-records=5000, elapsed_seconds=0.120086, records_per_second=41636.76
-
-10 passed in 7.22s
+20 passed
 ```
 
-The Airflow `schedule_interval` message is a deprecation warning and does not indicate a test failure.
+Airflow also prints a `schedule_interval` deprecation warning, which does not indicate a test failure.
 
 ### Test Result Summary
 
-**10 tests passed successfully.**
+**20 tests passed successfully.**
 
 The complete test run validates:
 
@@ -233,13 +187,14 @@ The complete test run validates:
 * Medallion pipeline integration
 * Spark data-volume benchmarking
 * Latest-batch micro-batch behavior
+* Gold delay calculation
 * General pipeline component correctness
 
 The benchmark results show increasing throughput as the dataset size increases. However, the experiments represent a controlled baseline rather than a production-scale performance evaluation.
 
 ---
 
-## 8. Manual Spark Pipeline Execution
+## 7. Manual Spark Pipeline Execution
 
 In addition to the automated tests, the actual Spark pipeline stages were executed against project data.
 
@@ -259,9 +214,9 @@ Gold: process latest hour
 PostgreSQL / Superset
 ```
 
-Gold processing is triggered after four completed Spark cycles during normal pipeline operation.
+Gold processing is triggered after every Silver run and recalculates the current hour.
 
-### 8.1 Directory Permissions
+### 7.1 Directory Permissions
 
 Before executing the Spark jobs, the mounted output directories were made writable by the Spark container user:
 
@@ -287,7 +242,7 @@ rm -f data/silver/tomtom_segments/_SUCCESS \
 
 ---
 
-### 8.2 Bronze Stage
+### 7.2 Bronze Stage
 
 The Bronze stage was executed with:
 
@@ -309,7 +264,7 @@ Bronze uses idempotent dynamic partition overwrite to prevent unintended duplica
 
 ---
 
-### 8.3 Silver Stage
+### 7.3 Silver Stage
 
 The Silver stage was executed with:
 
@@ -331,7 +286,7 @@ Silver selects the maximum `batch_ts` before processing, ensuring that the curre
 
 ---
 
-### 8.4 Gold Stage
+### 7.4 Gold Stage
 
 The Gold stage requires the PostgreSQL JDBC driver and was executed with:
 
@@ -362,7 +317,7 @@ The resulting Gold records were written to PostgreSQL for downstream dashboardin
 
 ---
 
-## 9. Layer-Level Validation
+## 8. Layer-Level Validation
 
 The observed execution results are consistent with the expected relationships between the medallion layers:
 
@@ -380,33 +335,33 @@ The actual execution produced:
 | ------ | -----------: | --------------: | --------------: | -------------: |
 | Bronze |           66 |              66 |               0 |         5.55 s |
 | Silver |           66 |              66 |               0 |         5.87 s |
-| Gold   |        7,854 |           7,786 |               68|         7.92 s |
+| Gold   |        7,854 |              66 |           7,788 |         7.92 s |
 
-The Bronze and Silver stages operate on the current micro-batch, while Gold reads accumulated Silver data and applies the latest-hour filter.
+The Bronze and Silver stages operate on the current micro-batch, while Gold reads accumulated Silver data and applies the latest-hour filter. Gold writes one row per road, 66 in total (Berlin 25, Bremen 16, Frankfurt 25). The 7,788 "dropped" records are the older Silver rows outside the latest hour and the rows combined by the hourly aggregation; they are not lost data. The 7,854 Silver rows also include repeated copies from runs made before reruns were safe, so this is not a count of unique readings.
 
 ---
 
-## 10. Overall Interpretation
+## 9. Overall Interpretation
 
 The completed testing and benchmarking provide empirical evidence for several properties of the proposed pipeline.
 
-### 10.1 Reliability
+### 9.1 Reliability
 
 The automated test suite completed successfully with:
 
 ```text
-10 passed in 7.22s
+20 passed
 ```
 
 The integration tests verify the main data transformation path and important data-quality operations.
 
-### 10.2 Failure Isolation
+### 9.2 Failure Isolation
 
 The deterministic API failure test demonstrates that an individual failed request does not terminate the complete city ingestion process.
 
 Successful requests continue to be processed, while the failed request is recorded as dropped.
 
-### 10.3 Medallion Processing
+### 9.3 Medallion Processing
 
 The manual execution of the Bronze, Silver, and Gold stages successfully produced the expected layered outputs.
 
@@ -416,7 +371,7 @@ Measured execution times were:
 * Silver: **5.87 seconds**
 * Gold: **7.92 seconds**
 
-### 10.4 Multi-City Processing
+### 9.4 Multi-City Processing
 
 The pipeline successfully generated grid configurations and Gold outputs for:
 
@@ -424,15 +379,13 @@ The pipeline successfully generated grid configurations and Gold outputs for:
 * Bremen
 * Frankfurt
 
-The grid benchmark also demonstrates successful processing of increasing grid sizes.
-
-### 10.5 Reproducibility
+### 9.5 Reproducibility
 
 The tests can be reproduced inside the Dockerized project environment using the documented Docker Compose and pytest commands.
 
 The testing environment therefore provides a consistent execution context for validating the pipeline.
 
-### 10.6 Baseline Scalability
+### 9.6 Baseline Scalability
 
 The Spark data-volume benchmark shows increasing throughput from:
 
@@ -454,7 +407,7 @@ They should not be interpreted as evidence of production-scale performance becau
 
 ---
 
-## 11. Corrections and Improvements Identified During Testing
+## 10. Corrections and Improvements Identified During Testing
 
 The testing and benchmarking process also revealed issues related to repeated micro-batch processing.
 
@@ -464,13 +417,16 @@ The following improvements were implemented:
 2. Silver was updated to process only the latest Bronze `batch_ts`.
 3. Automated tests were added to verify the latest-batch behavior.
 4. Failure-isolation testing was added to validate handling of individual API failures.
-5. Benchmark tests were added to establish reproducible performance baselines.
+5. A Spark data-volume benchmark was added to establish a reproducible performance baseline.
+6. `delay_seconds` was always 0 because the free-flow travel time was never ingested. It is now collected from TomTom and carried through every layer, and a test covers the calculation.
+7. The incident and traffic flow jobs added duplicate rows when a batch was run again. Each layer now stores a batch once, Gold replaces the hour it recalculates in PostgreSQL, and a test covers the Parquet rerun.
+8. Gold ran only after every fourth Silver run but processed only the latest hour, so batches from the previous hour could be missed. It now runs after every Silver run.
 
 These changes demonstrate that testing was not only used for validation but also contributed to identifying and correcting implementation issues.
 
 ---
 
-## 12. Limitations
+## 11. Limitations
 
 The benchmarking results should be interpreted within the limitations of the experimental environment.
 
@@ -482,14 +438,14 @@ A larger-scale experiment with substantially larger datasets, repeated trials, c
 
 ---
 
-## 13. Conclusion
+## 12. Conclusion
 
 The testing and benchmarking activities provide empirical evidence supporting the implemented pipeline architecture.
 
 The final automated test suite achieved:
 
 ```text
-10 passed
+20 passed
 ```
 
 The evaluation demonstrated:
@@ -507,7 +463,7 @@ Overall, the results strengthen the empirical evaluation of the pipeline and pro
 
 ---
 
-## 14. Acknowledgement
+## 13. Acknowledgement
 
 The testing and benchmarking recommendation provided an opportunity to evaluate the pipeline more rigorously and identify implementation issues related to repeated micro-batch processing.
 

@@ -9,12 +9,12 @@ from pyspark.sql.types import (
     DoubleType, IntegerType, BooleanType,
 )
 
+from db_config import pg_conn
+
+
 def write_metrics(dag_id, task_id, batch_id, city, records_read,
                   records_written, records_dropped, spark_time, status, error=None):
-    conn = psycopg2.connect(
-        host="postgres", port=5432, dbname="airflow_db",
-        user="airflow", password="airflow"
-    )
+    conn = psycopg2.connect(**pg_conn())
     cur = conn.cursor()
     cur.execute("""
         INSERT INTO pipeline_metrics (
@@ -52,6 +52,7 @@ schema = StructType([
     StructField("current_speed", IntegerType(), True),
     StructField("free_flow_speed", IntegerType(), True),
     StructField("travel_time", IntegerType(), True),
+    StructField("free_flow_travel_time", IntegerType(), True),
     StructField("confidence", DoubleType(), True),
     StructField("road_closure", BooleanType(), True),
 ])

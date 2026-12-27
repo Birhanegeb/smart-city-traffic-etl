@@ -8,3 +8,6 @@ if str(ROOT) not in sys.path:
 DAGS = ROOT / "dags"
 if str(DAGS) not in sys.path:
     sys.path.insert(0, str(DAGS))
+SPARK = ROOT / "spark"
+if str(SPARK) not in sys.path:
+    sys.path.insert(0, str(SPARK))

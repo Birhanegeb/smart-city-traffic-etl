@@ -8,12 +8,13 @@ from pyspark.sql.types import (
     StructType, StructField, StringType, DoubleType
 )
 
+from db_config import pg_conn
+from batches import not_yet_written
+
+
 def write_metrics(dag_id, task_id, batch_id, city, records_read,
                   records_written, records_dropped, spark_time, status, error=None):
-    conn = psycopg2.connect(
-        host="postgres", port=5432, dbname="airflow_db",
-        user="airflow", password="airflow"
-    )
+    conn = psycopg2.connect(**pg_conn())
     cur = conn.cursor()
     cur.execute("""
         INSERT INTO pipeline_metrics (
@@ -64,7 +65,7 @@ records_written = df.count()
 records_dropped = records_read - records_written
 
 (
-    df.write
+    not_yet_written(df, BRONZE_PATH, latest_batch).write
       .mode("append")
       .partitionBy("city", "date")
       .parquet(BRONZE_PATH)

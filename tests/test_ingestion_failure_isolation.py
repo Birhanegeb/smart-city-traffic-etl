@@ -16,6 +16,7 @@ def test_failed_point_does_not_abort_city_ingestion(monkeypatch, tmp_path):
                 "currentSpeed": 35,
                 "freeFlowSpeed": 50,
                 "currentTravelTime": 120,
+                "freeFlowTravelTime": 84,
                 "confidence": 0.9,
                 "roadClosure": False,
             }
@@ -43,5 +44,7 @@ def test_failed_point_does_not_abort_city_ingestion(monkeypatch, tmp_path):
 
     assert len(records) == 2
     assert {record["lat"] for record in records} == {52.46, 52.48}
+    assert all(record["travel_time"] == 120 for record in records)
+    assert all(record["free_flow_travel_time"] == 84 for record in records)
     assert metrics[0][3:6] == (3, 2, 1)
     assert metrics[0][7] == "success"

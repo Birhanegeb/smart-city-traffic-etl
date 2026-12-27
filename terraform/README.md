@@ -9,7 +9,7 @@ Running Terraform automatically:
 1. Creates an AWS EC2 instance in the Frankfurt region (`eu-central-1`).
 2. Uses the latest Ubuntu 24.04 AMI.
 3. Creates and attaches the configured SSH key pair.
-4. Configures the required security group.
+4. Configures a security group that admits only your own IP address.
 5. Creates a 20 GB GP3 root volume.
 6. Runs `scripts/user_data.sh` during EC2 initialization.
 7. Installs Docker Engine and Docker Compose.
@@ -92,19 +92,39 @@ eu-central-1
 cd terraform
 ```
 
-#### 3. Initialize Terraform
+#### 3. Allow Your Own IP Address
+
+SSH (22), Airflow (8080) and Superset (8088) accept connections only from `allowed_cidr`, which has no default. Find your public IP:
+
+```bash
+curl -4 https://checkip.amazonaws.com
+```
+
+Copy the example file if you do not have a `terraform.tfvars` yet, then set `allowed_cidr` in it to that address followed by `/32`:
+
+```bash
+cp -n terraform.tfvars.example terraform.tfvars
+```
+
+```hcl
+allowed_cidr = "203.0.113.7/32"
+```
+
+If your IP changes, update the value and run `terraform apply` again.
+
+#### 4. Initialize Terraform
 
 ```bash
 terraform init
 ```
 
-#### 4. Review the Deployment Plan
+#### 5. Review the Deployment Plan
 
 ```bash
 terraform plan
 ```
 
-#### 5. Create the AWS Infrastructure
+#### 6. Create the AWS Infrastructure
 
 ```bash
 terraform apply
@@ -114,7 +134,7 @@ Enter `yes` when prompted.
 
 After successful deployment, Terraform displays the EC2 public IP and DNS name.
 
-#### 6. Connect to the EC2 Instance
+#### 7. Connect to the EC2 Instance
 
 ```bash
 ssh -i ~/.ssh/smart-city-key ubuntu@<EC2_PUBLIC_IP>
@@ -122,7 +142,7 @@ ssh -i ~/.ssh/smart-city-key ubuntu@<EC2_PUBLIC_IP>
 
 During instance initialization, `user_data.sh` automatically installs Docker and Docker Compose, clones the repository, and starts the Docker Compose environment.
 
-#### 7. Configure the `.env` File
+#### 8. Configure the `.env` File
 
 The `.env` file must be copied from the local machine because it contains sensitive credentials and API keys.
 
@@ -150,7 +170,7 @@ Verify the file:
 ls -lh .env
 ```
 
-#### 8. Restart the Docker Environment
+#### 9. Restart the Docker Environment
 
 Since the initial Docker Compose startup occurs before the `.env` file is copied, restart the services after configuring the environment:
 
@@ -165,7 +185,7 @@ Check the services:
 docker compose ps
 ```
 
-#### 9. Access Airflow
+#### 10. Access Airflow
 
 Open the Airflow web interface using the EC2 public IP:
 
@@ -175,7 +195,7 @@ http://<EC2_PUBLIC_IP>:8080
 
 The Airflow interface should display the five configured ETL DAGs.
 
-#### 10. Destroy the Deployment
+#### 11. Destroy the Deployment
 
 When the cloud deployment is no longer required:
 

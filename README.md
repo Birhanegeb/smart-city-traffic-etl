@@ -1,5 +1,16 @@
 # Smart City Traffic ETL Pipeline
 
+[![CI](https://github.com/Birhanegeb/smart-city-traffic-etl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Birhanegeb/smart-city-traffic-etl/actions/workflows/ci.yml)
+
+![Superset dashboard showing average speed by city, congestion levels, sampled traffic points and average incident delay](superset/sample_charts/smart-city-traffic-dashboard-2026-07-19T09-27-27.188Z.jpg)
+
+**Key results**
+
+- **Three cities, one pipeline:** 66 road points in Berlin, Bremen and Frankfurt are sampled every 15 minutes through the same code and schema.
+- **14,092 incident records** collected over 19 batches (July–August 2026), with the same count in the raw files and in the cleaned Silver layer.
+- **About 19 seconds of Spark time** to take a batch through Bronze, Silver and Gold in one measured local run ([test report](tests/README.md#8-layer-level-validation)).
+- **A failed API call costs one point, not the batch:** the rest of the city is still ingested. This is [covered by a test](tests/test_ingestion_failure_isolation.py) that runs in CI.
+
 A self-healing micro-batch ETL pipeline that ingests live traffic flow and incident data for multiple German cities (Berlin, Bremen, Frankfurt) from the TomTom Traffic API, processes it through a Bronze → Silver → Gold layered architecture using Apache Spark, orchestrates everything with Apache Airflow, persists curated results in PostgreSQL, and visualizes them in Superset. Infrastructure is containerized with Docker Compose and deployable to AWS EC2 via Terraform.
 
 This repository is the implementation artifact for the master's thesis: *"Self-Healing Micro-Batch ETL Pipeline for Smart City Traffic Data Using Airflow, PySpark, Docker, Terraform, PostgreSQL, and Superset."*
@@ -80,7 +91,7 @@ Incident pipeline additionally triggers:
       Spark Silver                       Spark Incident Silver
              |                                     |
              v                                     v
-  Spark Gold (after 4 runs)          Spark Incident Gold
+  Spark Gold (every run)             Spark Incident Gold
              |                                     |
              |                                     |
              +------------------+------------------+
@@ -104,102 +115,20 @@ Apache Airflow · Apache Spark (PySpark) · PostgreSQL · Apache Superset · Doc
 ## Quick Start Prerequisites
 
 - Docker & Docker Compose
-- A TomTom API key ([developer.tomtom.com](https://developer.tomtom.com))
-- An SMTP-capable email account (e.g. Gmail with an App Password) for incident alerts
+- A free TomTom API key ([how to get one](docs/CONFIGURATION.md#getting-a-tomtom-api-key))
+- An SMTP-capable email account for incident alerts ([setup steps](docs/CONFIGURATION.md#configuring-email-smtp-alerts))
 - `postgresql-42.7.11.jar` placed under `./drivers` for Spark's JDBC writes to Postgres
-
----
-
-## Environment Variables (`.env.example`)
-
-Copy `.env.example` to `.env` and fill in real values - `.env` is git-ignored so your secrets stay local. The sections below walk through where to get the TomTom key and SMTP credentials that go here.
-
-```bash
-# ── PostgreSQL ───────────────────────────────────────────────
-PG_USER=airflow
-PG_PASSWORD=change_me_strong_password
-PG_DB=traffic_dw
-
-# ── TomTom Traffic API ──────────────────────────────────────
-TOMTOM_API_KEY=your_tomtom_key
-
-# ── Airflow Admin ────────────────────────────────────────────
-AIRFLOW_ADMIN_USERNAME=admin
-AIRFLOW_ADMIN_PASSWORD=change_me_strong_password
-AIRFLOW_ADMIN_FIRSTNAME=Admin
-AIRFLOW_ADMIN_LASTNAME=User
-AIRFLOW_ADMIN_EMAIL=admin@example.com
-
-# ── Superset Admin ───────────────────────────────────────────
-SUPERSET_SECRET_KEY=generate_a_random_secret_key
-SUPERSET_ADMIN_USERNAME=admin
-SUPERSET_ADMIN_PASSWORD=change_me_strong_password
-SUPERSET_ADMIN_FIRSTNAME=Admin
-SUPERSET_ADMIN_LASTNAME=User
-SUPERSET_ADMIN_EMAIL=admin@example.com
-
-# ── Email / SMTP ─────────────────────────────────────────────
-AIRFLOW__SMTP__SMTP_HOST=smtp.gmail.com
-AIRFLOW__SMTP__SMTP_PORT=587
-AIRFLOW__SMTP__SMTP_STARTTLS=True
-AIRFLOW__SMTP__SMTP_SSL=False
-AIRFLOW__SMTP__SMTP_USER=your_gmail@gmail.com
-AIRFLOW__SMTP__SMTP_PASSWORD=your_16_char_app_password
-AIRFLOW__SMTP__SMTP_MAIL_FROM=your_gmail@gmail.com
-```
-
-`SUPERSET_SECRET_KEY` can be generated with:
-
-```bash
-openssl rand -base64 42
-```
----
-
-## Getting a TomTom API Key
-
-The pipeline pulls traffic flow and incident data from the TomTom Traffic API, so you'll need a free API key before running anything.
-
-1. **Create an account** - go to [developer.tomtom.com](https://developer.tomtom.com) and sign up (or sign in) for the TomTom Developer Portal.
-2. **Create an app/project** - from your dashboard, click **My Apps** → **Add new app**, give it a name (e.g. `smart-city-traffic-etl`).
-3. **Enable the required APIs** — for this project you need the **Traffic Flow API** and **Traffic Incidents API** enabled for the app.
-4. **Copy your API key** — TomTom generates a key automatically when the app is created; copy it from the app's detail page.
-5. **Check the free-tier quota** - the free plan gives a limited number of daily requests, which is enough for development but worth monitoring if you widen the grid sampling or add more cities.
-6. **Add the key to your environment** - paste it into `TOMTOM_API_KEY` in your `.env` file (see above).
-
----
-
-## Configuring Email (SMTP) Alerts
-
-Airflow sends incident alert emails (accidents, road closures) through SMTP. The example configuration uses Gmail with an **App Password**, since Gmail no longer accepts plain account passwords for SMTP login.
-
-1. **Enable 2-Step Verification** on the Google account you want to send from: [myaccount.google.com/security](https://myaccount.google.com/security) → **2-Step Verification** → turn it on.
-2. **Generate an App Password**:
-   - Go to [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
-   - Choose **Mail** as the app (or "Other" and name it `airflow-smtp`).
-   - Google generates a 16-character password — copy it (no spaces needed, but it's fine either way).
-3. **Fill in the SMTP block of your `.env`**:
-   - `AIRFLOW__SMTP__SMTP_HOST=smtp.gmail.com`
-   - `AIRFLOW__SMTP__SMTP_PORT=587`
-   - `AIRFLOW__SMTP__SMTP_STARTTLS=True`
-   - `AIRFLOW__SMTP__SMTP_SSL=False`
-   - `AIRFLOW__SMTP__SMTP_USER=<your Gmail address>`
-   - `AIRFLOW__SMTP__SMTP_PASSWORD=<the 16-character App Password>`
-   - `AIRFLOW__SMTP__SMTP_MAIL_FROM=<your Gmail address>`
-4. **Set the alert recipient** — unlike the sender, the recipient address is hardcoded in the DAG rather than read from `.env`. Open `dags/incident_alert_dag.py` and update the `ALERT_EMAIL` constant near the top of the file to the address that should receive incident alerts; it's passed as `to=ALERT_EMAIL` to the `EmailOperator` further down.
-5. **Verify delivery after starting the stack** - once the pipeline is running (see below), trigger the incident DAG manually from the Airflow UI (or wait for a real incident) and confirm the alert email arrives. If it fails, check the Airflow task logs for an SMTP auth error, which almost always means the App Password wasn't generated correctly or 2-Step Verification isn't enabled.
-
-> Using a provider other than Gmail? Swap `SMTP_HOST`/`SMTP_PORT` for your provider's values (e.g. Outlook: `smtp.office365.com:587`) and use that provider's regular or app-specific password.
 
 ---
 
 ## Setup & Running Locally
 
-Once you've obtained your TomTom API key, configured SMTP, clone and start the full stack in one go:
+Clone the repository, fill in `.env` as described in [Configuration](docs/CONFIGURATION.md), then start the full stack:
 
 ```bash
 git clone https://github.com/Birhanegeb/smart-city-traffic-etl.git
 cd smart-city-traffic-etl
-cp .env.example .env      # fill in your TomTom API key and credentials (see sections above)
+cp .env.example .env      # fill in your TomTom API key and credentials (see docs/CONFIGURATION.md)
 docker compose up -d --build
 ```
 
@@ -239,6 +168,7 @@ The project provides interactive dashboards for traffic analysis, incident monit
 
 - **Retries with backoff**: every task uses `DEFAULT_ARGS` (3 retries, exponential backoff).
 - **Latest-batch filtering, not deletion**: every Spark job re-derives its working set from the max `batch_ts` in the source layer rather than assuming a clean input, so replays and backfills are safe.
+- **Repeatable loads**: rerunning a batch adds no duplicate rows. Append-only Parquet layers skip cities already stored for that batch, and PostgreSQL replaces the rows of the batch (incidents) or hour (traffic flow).
 - **Per-point failure isolation**: `fetch_api_data` catches exceptions per grid point so a single failed TomTom request doesn't fail the whole city's ingestion — it's counted in `records_dropped` instead.
 - **Decoupled DAGs**: because ingestion, transformation, and aggregation are separate DAGs linked by `TriggerDagRunOperator`, a downstream Spark failure doesn't block the next 15-minute ingestion cycle.
 

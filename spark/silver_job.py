@@ -1,4 +1,3 @@
-import os
 import time
 import psycopg2
 from datetime import datetime
@@ -16,6 +15,10 @@ from pyspark.sql.functions import (
 from pyspark.sql.functions import round as spark_round
 from pyspark.sql.window import Window
 
+from batches import not_yet_written
+from db_config import pg_conn
+
+
 # ============================================================
 # Write pipeline metrics to PostgreSQL
 # ============================================================
@@ -32,13 +35,7 @@ def write_metrics(
     status,
     error=None
 ):
-    conn = psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        port=int(os.getenv("POSTGRES_PORT", "5432")),
-        dbname=os.getenv("POSTGRES_DB", "airflow_db"),
-        user=os.getenv("POSTGRES_USER", "airflow"),
-        password=os.getenv("POSTGRES_PASSWORD", "airflow")
-    )
+    conn = psycopg2.connect(**pg_conn())
 
     cur = conn.cursor()
 
@@ -120,7 +117,9 @@ start_time = time.time()
 # Read Bronze data
 # ============================================================
 
-df = spark.read.parquet(bronze_path)
+# mergeSchema: partitions written before free_flow_travel_time was added
+# do not have that column and are read as null
+df = spark.read.option("mergeSchema", "true").parquet(bronze_path)
 
 latest_batch = df.agg(spark_max("batch_ts")).collect()[0][0]
 df = df.filter(col("batch_ts") == latest_batch)
@@ -236,7 +235,7 @@ records_dropped = (
 # ============================================================
 
 (
-    df.write
+    not_yet_written(df, silver_path, latest_batch).write
       .mode("append")
       .partitionBy("city", "date")
       .parquet(silver_path)

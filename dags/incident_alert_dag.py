@@ -4,11 +4,14 @@ from common.config import DEFAULT_ARGS, PG_CONN
 from datetime import datetime
 import psycopg2
 import logging
+import os
 import time
 
 logger = logging.getLogger(__name__)
 
-ALERT_EMAIL = "breasgd@outlook.com"
+ALERT_EMAIL = os.getenv("ALERT_EMAIL")
+
+
 def insert_alert_metric(context, task_id, rows_processed, status, execution_time):
     conn = psycopg2.connect(**PG_CONN)
     cur = conn.cursor()
@@ -211,6 +214,9 @@ def send_alert(**context):
 
         logger.info("No incidents. Email skipped.")
         return
+
+    if not ALERT_EMAIL:
+        raise ValueError("ALERT_EMAIL is missing in environment")
 
     email_body = context["task_instance"].xcom_pull(
         key="email_body",

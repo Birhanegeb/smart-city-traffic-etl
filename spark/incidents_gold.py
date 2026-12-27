@@ -4,6 +4,19 @@ from datetime import datetime
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, max as spark_max
 
+from db_config import jdbc_options, pg_conn
+from batches import not_yet_written
+
+
+def delete_batch(batch_ts):
+    """Remove rows left in PostgreSQL by an earlier run of this batch."""
+    conn = psycopg2.connect(**pg_conn())
+    cur = conn.cursor()
+    cur.execute("DELETE FROM traffic_incidents WHERE batch_ts = %s", (batch_ts,))
+    conn.commit()
+    cur.close()
+    conn.close()
+
 
 def write_metrics(
     dag_id,
@@ -17,13 +30,7 @@ def write_metrics(
     status,
     error=None
 ):
-    conn = psycopg2.connect(
-        host="postgres",
-        port=5432,
-        dbname="airflow_db",
-        user="airflow",
-        password="airflow"
-    )
+    conn = psycopg2.connect(**pg_conn())
 
     cur = conn.cursor()
 
@@ -132,7 +139,7 @@ records_dropped = records_read - records_written
 # -----------------------------
 
 (
-    gold_df.write
+    not_yet_written(gold_df, GOLD_PATH, latest_batch).write
         .mode("append")
         .partitionBy("city")
         .parquet(GOLD_PATH)
@@ -141,31 +148,15 @@ records_dropped = records_read - records_written
 
 # -----------------------------
 # Load Gold into PostgreSQL
+# Delete first, so a rerun replaces the batch
 # -----------------------------
+
+delete_batch(latest_batch)
 
 (
     gold_df.write
         .format("jdbc")
-        .option(
-            "url",
-            "jdbc:postgresql://postgres:5432/airflow_db"
-        )
-        .option(
-            "dbtable",
-            "traffic_incidents"
-        )
-        .option(
-            "user",
-            "airflow"
-        )
-        .option(
-            "password",
-            "airflow"
-        )
-        .option(
-            "driver",
-            "org.postgresql.Driver"
-        )
+        .options(**jdbc_options("traffic_incidents"))
         .mode("append")
         .save()
 )
